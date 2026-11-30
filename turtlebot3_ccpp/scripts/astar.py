@@ -22,7 +22,7 @@ from scipy.ndimage import distance_transform_edt
 from coverage_planner import _rdp, _seg_free
 
 SNAP_MAX   = 0.30   # 起終點不在可走區時，往外找最近可走格的最大距離（公尺）
-CLEAR_PREF = 0.15   # 離「不可走區」小於此距離（公尺）就加懲罰（可走區本身已扣掉 0.10 m 安全邊距）
+CLEAR_PREF = 0.15   # 離「不可走區」小於此距離（公尺）就加懲罰（可走區本身已扣掉安全邊距：MARGIN 0.13 取整為 3 格＝0.15 m）
 W_CLEAR    = 3.0    # 離牆懲罰權重：0＝純最短路徑
 RDP_EPS    = 0.04   # 路線簡化容許誤差（公尺）
 
