@@ -4,6 +4,20 @@
 
 ---
 
+## 2026-11-30　docs：用 floorplan 產生程式架構互動圖
+
+- **類型**：docs（工具）
+- **做了什麼**：安裝 Claude Code 外掛 floorplan v0.11.0（haydenschmitty/floorplan，使用者層級），對本專案產生程式架構互動圖，
+  匯出成單一檔案 `docs/專案架構圖_floorplan.html`（不含 Ask 列、本機路徑；頁面禁止任何對外連線，離線可開）。
+  圖上分為：操作網頁、車上主程式（車上控制台／地圖伺服器／路線規劃演算法）、實驗與部署工具、離線測試、成果文件工具，
+  外部為 ROS 與 Word／PowerPoint；含兩條導覽流程（手機按開始覆蓋 → 車子掃完、正式實驗 A* vs move_base）。
+- **沒有改的**：車上程式與任何 .py 都沒動，不需要 sync_to_robot。工作資料夾 `floorplan/`（architecture.json、descriptions/）由外掛自行 gitignore，不進版控；
+  之後在 Claude Code 說「update the floorplan」即可只重讀有變的部分再重新匯出。
+- **驗證**：build 結果 64 個程式檔 0 未歸類、檔案說明 64/64、API 說明 29/29；本機伺服器 http://127.0.0.1:4378 開啟正常。
+  健康檢查兩項提醒（非錯誤）：所有 API 都沒有登入檢查（區網內誰都能操作車子）、map_server.py 約 2 千行過大。
+
+---
+
 ## 2026-11-27　docs(slides)：新增簡報逐字稿
 
 - **類型**：docs
