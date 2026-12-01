@@ -69,6 +69,21 @@ def remove_noise(data, max_cells=NOISE_MAX_CELLS):
     return clean, noise
 
 
+def keep_largest_region(free):
+    """
+    只保留最大的一塊（8 連通）可走區，回傳 (新 free, 丟掉的格數)。
+    2026-12-01 實車：可走區旁有一塊 0.04 m² 的孤立小區（SLAM 雜訊或牆外），規劃把掃描線排進去，
+    車子到不了，A* 回報 no_path、路點被跳過。孤立小區本來就走不到，規劃前先拿掉，覆蓋率也才不會虛高。
+    """
+    lab, n = nd_label(free, structure=np.ones((3, 3)))
+    if n <= 1:
+        return free, 0
+    sizes = np.bincount(lab.ravel())
+    sizes[0] = 0
+    keep = lab == int(sizes.argmax())
+    return keep, int(free.sum() - keep.sum())
+
+
 def apply_safety_margin(data, margin, resolution):
     """
     對障礙物套用安全邊距膨脹，確保路徑遠離牆面。

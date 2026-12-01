@@ -22,7 +22,7 @@ import csv, io, json, math, os, signal, socket, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from coverage_planner import (plan as plan_coverage, SPACING as COV_SPACING, SCAN_AXES, MIN_RUN,
                               MARGIN as COV_MARGIN, apply_safety_margin, coverage_ratio,
-                              remove_noise, COVER_R as COV_COVER_R, _seg_free, _rdp)
+                              remove_noise, keep_largest_region, COVER_R as COV_COVER_R, _seg_free, _rdp)
 from astar import plan_path as astar_plan
 
 import numpy as np
@@ -939,15 +939,15 @@ def _rot_hazard(pose):
         c, s_ = math.cos(pose[2]), math.sin(pose[2])
         dists.append(float(np.min(np.hypot(obs[:, 0] - pose[0], obs[:, 1] - pose[1]))))
         ahead.append(float(np.mean((obs[:, 0] - pose[0]) * c + (obs[:, 1] - pose[1]) * s_)))
-        src.append('map')
+        src.append(f'地圖 {dists[-1]*100:.0f} cm')
     pts = _scan_near_axle(ROT_CLEAR_SCAN)
     if pts is not None and len(pts) >= SCAN_MIN_PTS:
         dists.append(float(np.min(np.hypot(pts[:, 0], pts[:, 1]))))
         ahead.append(float(np.mean(pts[:, 0])))
-        src.append('scan')
+        src.append(f'光達 {dists[-1]*100:.0f} cm')
     if not dists:
         return None, '', 0.0
-    return min(dists), '+'.join(src), float(np.mean(ahead))
+    return min(dists), '、'.join(src), float(np.mean(ahead))
 
 
 def _scan_min(heading, half_width=math.radians(35)):
@@ -2059,6 +2059,7 @@ def coverage_start():
     clean, noise = remove_noise(raw['data'])       # SLAM 留下的零星假障礙不列入規劃
     safe = apply_safety_margin(clean, COV_MARGIN, meta['resolution'])
     free = (clean == 0) & ~safe
+    free, n_island = keep_largest_region(free)     # 孤立小區車子到不了，不排進路線
 
     with robot_lock:
         start = (robot_pos['x'], robot_pos['y']) if robot_pos['x'] is not None else None
@@ -2120,6 +2121,8 @@ def coverage_start():
     if _read_synced() != RUN_VERSION:
         _cov_ev(f'⚠ 車上程式已同步為 {_read_synced()}，但系統仍在執行 {RUN_VERSION}（同步後沒重啟），本任務以 {RUN_VERSION} 記錄')
     _cov_ev(f'轉彎路點離障礙 < {TURN_CLEAR*100:.0f} cm：往內推 {n_nudge} 個，仍不足 {n_short} 個（執行時轉向前會再檢查）')
+    if n_island:
+        _cov_ev(f'可走區有孤立小區（{n_island} 格＝{n_island*meta["resolution"]**2:.2f} m²），車子到不了，不排入路線')
     _cov_ev(f"規劃完成：路點 {len(r['waypoints'])}（直線 {r['kind'].count('line')}、導航 {r['kind'].count('move')}），"
             f"外圈頂點 {len(r['perimeter'])}，雜點 {int(noise.sum())} 格")
 
