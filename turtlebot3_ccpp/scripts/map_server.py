@@ -91,7 +91,11 @@ ROT_CLEAR   = ROT_SWEEP + 0.02   # 原地轉向前，輪軸周圍這個半徑內
 ROT_SHIFT_MAX = 0.12             # 空間不夠時，沿車頭方向最多移開幾公尺再轉
 ROT_SHIFT_V   = 0.05             # 移開時的速度（m/s）
 ROT_MIN_ANGLE = math.radians(20) # 轉角小於此不檢查（掃過的弧很小）
-NUDGE_MAX     = 0.06             # 規劃後：轉彎路點離障礙不足 ROT_CLEAR 時，往遠離障礙的方向最多推這麼遠
+# 2026-12-01：正式實驗 A* 三次的碰觸推估，輪軸離障礙都只有 15～17 cm（< ROT_CLEAR），SLAM 位置又會跳 6～8 cm。
+# 轉彎路點多留一點餘裕（TURN_CLEAR）、可往空地多推一點（NUDGE_MAX）；見 docs/07_衝刺計畫/A星撞牆問題與改善方案.md
+TURN_CLEAR    = ROT_CLEAR + 0.03 # 規劃時轉彎路點要離障礙格這麼遠（公尺）；執行時的轉向前檢查仍用 ROT_CLEAR
+NUDGE_MAX     = 0.10             # 規劃後：轉彎路點離障礙不足 TURN_CLEAR 時，往遠離障礙的方向最多推這麼遠
+START_CLEAR_SHIFT = True         # 任務開始前，起點輪軸離障礙不足 ROT_CLEAR 時，先沿車頭方向移開再開始（2 次碰觸發生在開始）
 
 # ── 直線循跡（掃描線、外圈由自己控制，不經 DWA） ──
 LINE_V       = 0.12   # 直行速度（m/s）
@@ -1039,7 +1043,7 @@ def _obstacles_near(pose, radius):
 
 def _nudge_turns(wps, kinds, clean, free, res, ox, oy):
     """
-    規劃後處理：要轉彎（> ROT_MIN_ANGLE）的路點若離障礙格不足 ROT_CLEAR，往遠離最近障礙的方向推（最多 NUDGE_MAX），
+    規劃後處理：要轉彎（> ROT_MIN_ANGLE）的路點若離障礙格不足 TURN_CLEAR，往遠離最近障礙的方向推（最多 NUDGE_MAX），
     推完的點與前後兩段都要仍在可走區內才採用。牆在車子側面時，原地轉向前沿車頭方向移開幫不上忙，只能在規劃時避開。
     回傳 (新路點, 推動的點數, 仍不足的點數)。
     """
@@ -1065,13 +1069,13 @@ def _nudge_turns(wps, kinds, clean, free, res, ox, oy):
             h1 = math.atan2(out[i][1] - out[i - 1][1], out[i][0] - out[i - 1][0])
             h2 = math.atan2(out[i + 1][1] - out[i][1], out[i + 1][0] - out[i][0])
             turn = abs(_wrap(h2 - h1)) >= ROT_MIN_ANGLE
-        if not turn or dist_at(out[i])[0] >= ROT_CLEAR:
+        if not turn or dist_at(out[i])[0] >= TURN_CLEAR:
             continue
         # 每步 1 cm、每步重新找最近障礙，往遠離它的方向推（兩面牆夾角處也推得出去）
         p, total = out[i], 0.0
         while total < NUDGE_MAX:
             dd, o = dist_at(p)
-            if dd >= ROT_CLEAR or o is None:
+            if dd >= TURN_CLEAR or o is None:
                 break
             vx, vy = p[0] - o[0], p[1] - o[1]
             L = math.hypot(vx, vy)
@@ -1089,7 +1093,7 @@ def _nudge_turns(wps, kinds, clean, free, res, ox, oy):
         if ok:
             out[i] = (round(p[0], 4), round(p[1], 4))
             moved += 1
-        if dist_at(out[i])[0] < ROT_CLEAR:
+        if dist_at(out[i])[0] < TURN_CLEAR:
             short += 1
     return out, moved, short
 
@@ -1343,6 +1347,19 @@ def _run_coverage(start_idx=0):
 
     n = len(path)
     fails, fail_pose = 0, None     # 連續失敗的路點數、這串失敗開始時車子的位置
+
+    # 起點檢查：車子放在離牆太近的地方時，第一次原地轉向車尾會掃到牆。先沿車頭方向移開（最多 ROT_SHIFT_MAX）再開始；
+    # 牆在側面、前後都移不開時只能照常開始，事件紀錄會留下一行，上車時請把車放到離牆 ≥ 20 cm 的地方。
+    if START_CLEAR_SHIFT and mode != 'movebase' and cmd_pub is not None:
+        p0 = _robot_pose(fid)
+        if p0 is not None:
+            near0 = _obstacles_near(p0, ROT_CLEAR)
+            if len(near0):
+                d0 = float(np.min(np.hypot(near0[:, 0] - p0[0], near0[:, 1] - p0[1])))
+                _cov_ev(f'起點離障礙 {d0*100:.0f} cm（轉向需要 ≥ {ROT_CLEAR*100:.0f} cm），先移開再開始')
+                rr0 = _make_room_to_turn(fid, lambda: cov_status['state'] == 'running', math.pi)
+                if rr0 == 'stopped':
+                    return
     for i in range(start_idx, n):
         x, y = path[i]
         with cov_lock:
@@ -2057,7 +2074,7 @@ def coverage_start():
         rospy.logerr('[coverage] 存規劃失敗：%s', e)
     if _read_synced() != RUN_VERSION:
         _cov_ev(f'⚠ 車上程式已同步為 {_read_synced()}，但系統仍在執行 {RUN_VERSION}（同步後沒重啟），本任務以 {RUN_VERSION} 記錄')
-    _cov_ev(f'轉彎路點離障礙 < {ROT_CLEAR*100:.0f} cm：往內推 {n_nudge} 個，仍不足 {n_short} 個（執行時轉向前會再檢查）')
+    _cov_ev(f'轉彎路點離障礙 < {TURN_CLEAR*100:.0f} cm：往內推 {n_nudge} 個，仍不足 {n_short} 個（執行時轉向前會再檢查）')
     _cov_ev(f"規劃完成：路點 {len(r['waypoints'])}（直線 {r['kind'].count('line')}、導航 {r['kind'].count('move')}），"
             f"外圈頂點 {len(r['perimeter'])}，雜點 {int(noise.sum())} 格")
 
