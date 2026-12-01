@@ -50,9 +50,12 @@ def _snap(free, rc, near_idx, dist_out, res):
     return int(near_idx[0][r, c]), int(near_idx[1][r, c])
 
 
-def plan_path(free, res, ox, oy, start, goal):
+def plan_path(free, res, ox, oy, start, goal, known_free=None):
     """
     在 free（2-D bool，True＝可走）上規劃 start → goal（世界座標）。
+    known_free（選用，2-D bool）：已知的空地（含被安全邊距擋住的格子）。給了之後，斜走時兩側格子只要都是已知空地
+    （不是真的障礙或未知區）就允許切角——兩側只是安全邊距，路線離真實障礙仍 ≥ 約 17 cm，大於車身半寬 10.5 cm。
+    2026-12-01 實車：可走區被邊距切成兩塊、只靠一格對角線相連，不准切角時 A* 無解（no_path）。不給＝照舊不准切牆角。
     回傳 dict：
       path      [(x, y), ...] 簡化後的折線，第一點＝start、最後一點＝goal；規劃失敗為 None
       raw_len   A* 原始格點路線長（公尺）
@@ -106,7 +109,8 @@ def plan_path(free, res, ox, oy, start, goal):
             if not (0 <= nr < H and 0 <= nc < W) or not free[nr, nc] or (nr, nc) in closed:
                 continue
             if dr and dc and not (free[r, nc] and free[nr, c]):   # 不切牆角
-                continue
+                if known_free is None or not (known_free[r0 + r, c0 + nc] and known_free[r0 + nr, c0 + c]):
+                    continue                                          # 除非兩側只是安全邊距（已知空地）
             step = (math.sqrt(2) if dr and dc else 1.0) * pen[nr, nc]
             nxt = cost + step
             if nxt < best.get((nr, nc), math.inf):

@@ -1305,7 +1305,8 @@ def _drive_to(fid, x, y):
         pts = [start, (x, y)]
     else:
         t0 = time.perf_counter()
-        r = astar_plan(g['free'], g['res'], g['ox'], g['oy'], start, (x, y))
+        r = astar_plan(g['free'], g['res'], g['ox'], g['oy'], start, (x, y),
+                       known_free=(g['clean'] == 0) if 'clean' in g else None)
         ms = (time.perf_counter() - t0) * 1000
         if not r['path']:
             _cov_ev(f"A* 算不出路線（{r['why']}，{ms:.0f} ms）")
@@ -1888,7 +1889,7 @@ def _nav_run(x, y, yaw):
             if _seg_free(free, res, ox, oy, start, (x, y)):
                 pts = [start, (x, y)]
             else:
-                r = astar_plan(free, res, ox, oy, start, (x, y))
+                r = astar_plan(free, res, ox, oy, start, (x, y), known_free=(clean == 0))
                 if not r['path']:
                     why = f"A* 算不出路線（{r['why']}）"
                     continue
