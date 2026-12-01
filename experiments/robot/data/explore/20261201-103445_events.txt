@@ -1,0 +1,28 @@
+{
+  "task": "20261201-103445",
+  "start": "2026-12-01 10:34:45",
+  "result": "done",
+  "reason": "已找不到可探索的邊界",
+  "total_s": 112.9,
+  "explore_s": 112.6,
+  "area_start_m2": 1.77,
+  "area_end_m2": 3.08,
+  "frontiers_end": 6,
+  "path_len_m": 4.46,
+  "home_result": "reached",
+  "home_err_m": 0.037,
+  "batt_start_v": 12.079999923706055,
+  "batt_end_v": 12.020000457763672,
+  "map_file": "explore_20261201_103601",
+  "params": "{\"robot_base_frame\": \"base_footprint\", \"costmap_topic\": \"map\", \"costmap_updates_topic\": \"map_updates\", \"visualize\": \"false\", \"planner_frequency\": \"0.33\", \"progress_timeout\": \"30.0\", \"potential_scale\": \"3.0\", \"orientation_scale\": \"0.0\", \"gain_scale\": \"1.0\", \"transform_tolerance\": \"0.3\", \"min_frontier_size\": \"0.5\", \"EXPLORE_IDLE_S\": 90.0, \"EXPLORE_MAX_S\": 600.0}"
+}
+
+    0.0s  開始
+    0.4s  起點 (-0.00, 0.00) 朝向 6°
+    2.8s  explore_lite: Waiting to connect to move_base server
+    3.0s  explore_lite: Connected to move_base server
+   74.1s  explore_lite: Exploration stopped.
+   74.6s  結束探索：已找不到可探索的邊界
+   77.8s  地圖已存：explore_20261201_103601
+   77.8s  開回起點
+  112.4s  回起點結果：reached

@@ -1,0 +1,43 @@
+{
+  "task": "20261201-102327",
+  "nav_mode": "astar",
+  "scan_axis": "pca",
+  "pca_axis_deg": -57.1,
+  "n_turns": 57,
+  "state": "stopped",
+  "area": 0.99,
+  "plan_ms": 511.1,
+  "plan_cov": 0.9596,
+  "actual_cov": 0.2071,
+  "total": 81,
+  "reached": 9,
+  "skipped": 0,
+  "n_stuck": 0,
+  "n_escape": 0,
+  "n_contact": 0,
+  "contact_s": 0.0,
+  "min_clear_cm": 15.4,
+  "completion": 0.1111,
+  "exec_s": 28.8,
+  "plan_len": 14.28,
+  "actual_len": 1.35,
+  "n_cells": 4,
+  "n_critical": 1,
+  "axis_deg": -57.1,
+  "ratio": 5.58,
+  "n_noise": 14,
+  "synced": "70a7cee"
+}
+
+    0.2s  轉彎路點離障礙 < 17 cm：往內推 0 個，仍不足 0 個（執行時轉向前會再檢查）
+    0.2s  規劃完成：路點 81（直線 76、導航 5），外圈頂點 40，雜點 14 格
+    0.2s  開始執行（從路點 1/81，nav_mode=astar）
+    4.7s  到達 1/81（astar，4.5s）
+    8.7s  到達 2/81（line，4.0s）
+   10.2s  到達 3/81（line，1.5s）
+   13.8s  到達 4/81（line，3.6s）
+   17.3s  到達 5/81（line，3.5s）
+   18.6s  到達 6/81（line，1.3s）
+   22.5s  到達 7/81（line，3.9s）
+   26.1s  到達 8/81（line，3.6s）
+   27.8s  到達 9/81（line，1.7s）
