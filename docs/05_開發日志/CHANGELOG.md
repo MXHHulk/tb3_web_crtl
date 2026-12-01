@@ -4,6 +4,24 @@
 
 ---
 
+## 2026-12-01　feat(explore)：建圖與開回起點的光達近距停止與車身間隙紀錄（未經實車驗證）
+
+- **類型**：feat（`map_server.py`、新增 `test/test_body_clearance.py`）
+- **原因**：實車建圖時車子貼到牆。建圖與開回起點交給 move_base：膨脹區只是成本（`occdist_scale` 0.02，遠小於路徑 32、目標 20）、
+  碰撞判定只看有沒有疊到障礙格（`footprint_padding` 僅 1 cm）、SLAM 位置又會跳 20 cm 以上；軌跡離障礙格中心最近 14.1 cm（車身需 ≥ 13 cm，餘裕約 1 cm）。
+  建圖階段沒有覆蓋任務那種即時光達停止。
+- **做了什麼**：
+  - `_body_clearance()`：最新 /scan 的點離「車身輪廓」（輪軸往後 10.5、往前 4.1、左右各 10.5 cm）最近的距離；/scan 超過 1 秒沒更新回傳 None。
+  - `_explore_guard()`（建圖開始後的背景執行緒，0.1 秒一次）：記錄整輪最小間隙與發生時間；間隙 < 12 cm 寫事件（每 2 秒最多一行）；
+    < 8 cm 取消 move_base 目標、停車，再沿車頭／車尾方向退到 ≥ 10 cm（最多 10 cm，側面不動）；每次停止至少隔 3 秒，每輪最多 12 次，超過只記錄。
+  - `_go_home`：目標被光達保護取消時等 3 秒重送，不算失敗。
+  - 建圖 `*_events.txt` 開頭的 JSON 多 `guard_min_clear_cm`、`guard_min_clear_at_s`、`guard_stops`、`guard_warn_lines`（`explore_runs.csv` 欄位不動，避免和舊檔表頭錯位）。
+  - 常數：`EXPLORE_GUARD`（總開關）、`GUARD_STOP_CLEAR` 0.08、`GUARD_RELEASE` 0.10、`GUARD_WARN_CLEAR` 0.12、`GUARD_COOLDOWN` 3.0、`GUARD_MAX_STOPS` 12、`GUARD_BACK_MAX` 0.10。
+- **限制**：LDS-01 看不到離光達 < 12 cm 的點（前／後緣約 4.7 cm 內、側面約 1.5 cm 內看不到），停止門檻要大於盲區；5 Hz 掃描、車速 0.2 m/s 時兩筆之間約移動 4 cm，8 cm 門檻對正前方的牆餘裕有限。
+- **驗證**：單元測試 6 項（正前／正後／側面牆的間隙數值、盲區看不到、無點、資料過期）通過；假 ROS 模擬 1 張地圖覆蓋結果不變（模擬不跑建圖，守衛執行緒沒被實際執行）。**實車未驗證**，車上要停止再啟動才會生效。
+
+---
+
 ## 2026-12-01　test：重新測試中止——光達無資料，樹莓派回報 Under-voltage
 
 - **類型**：test（未取得新的覆蓋數據）

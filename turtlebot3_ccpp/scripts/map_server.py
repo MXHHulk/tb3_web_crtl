@@ -150,6 +150,18 @@ EXPLORE_GROW    = 0.05   # 「變大」的門檻（m²）
 FRONTIER_MIN    = 0.30   # 網頁顯示用：長度至少這麼長（公尺）的邊界才計入「剩餘邊界」
 BATT_MIN        = 10.8   # 電池電壓低於此值（V）就停止探索（Burger 3S 鋰電池）
 HOME_TIMEOUT    = 90.0   # 探索完開回起點最多等幾秒
+# ── 建圖／開回起點的光達近距保護（2026-12-01） ──
+# 建圖與開回起點交給 move_base：它的膨脹區只是成本、碰撞判定只看有沒有疊到障礙格，位置又會跳 20 cm 以上，
+# 2026-12-01 實車建圖時車子貼到牆（軌跡離障礙格中心最近 14.1 cm，只剩約 1 cm）。這裡用即時光達當最後一道保護：
+# 車身輪廓離任何光達點 < GUARD_STOP_CLEAR 就取消目標、停車，必要時沿車頭／車尾方向退開；全程記下最小間隙。
+# ⚠ LDS-01 看不到離光達 < 12 cm 的點：前／後緣約 4.7 cm 內、側面約 1.5 cm 內的東西看不到，所以門檻要大於這些盲區。
+EXPLORE_GUARD    = True
+GUARD_STOP_CLEAR = 0.08   # 車身輪廓離光達點小於此（公尺）→ 取消目標並停車
+GUARD_RELEASE    = 0.10   # 退開到這個距離以上才算脫離
+GUARD_WARN_CLEAR = 0.12   # 小於此只寫事件紀錄（每 2 秒最多一行）
+GUARD_COOLDOWN   = 3.0    # 兩次近距停止之間至少隔幾秒
+GUARD_MAX_STOPS  = 12     # 每輪最多停幾次，超過只記錄不再干預（避免小場地一直被打斷）
+GUARD_BACK_MAX   = 0.10   # 退開最多移動幾公尺
 
 # ════════════════════════════════════════════════════════
 #  共享狀態
@@ -558,7 +570,8 @@ def explore_start(delay=0.0):
         exp_rec.clear()
         exp_rec.update(task=time.strftime('%Y%m%d-%H%M%S'), t_start=time.time(), t0=None,
                        batt0=battery_v['v'], area0=map_stats['area'], home=None,
-                       events=[], timeline=[], path=[], home_result=None, reason=None)
+                       events=[], timeline=[], path=[], home_result=None, reason=None,
+                       guard_min=None, guard_min_t=None, guard_stops=0, guard_warn=0)
     _ev(f'開始（倒數 {round(delay)} 秒）' if delay > 0 else '開始')
     teleop_halt()
     threading.Thread(target=_explore_run, args=(delay, exp_flags['run']), daemon=True).start()
@@ -622,6 +635,7 @@ def _explore_body(delay, rid):
     _set_exp(state='exploring', t0=t0, countdown=None, msg='')
     _ev('起點 ' + (f'({home[0]:.2f}, {home[1]:.2f}) 朝向 {math.degrees(home[2]):.0f}°' if home else '未知（TF 查不到）'))
     explore_launch()
+    threading.Thread(target=_explore_guard, args=(rid, client, halted), daemon=True).start()
 
     with map_lock:
         last_area = map_stats['area']
@@ -698,6 +712,106 @@ def _save_map():
     return None
 
 
+_guard = {'last_stop': 0.0}
+
+
+def _body_clearance():
+    """
+    最新 /scan 的有效點中，離車身輪廓（輪軸往後 FP_REAR、往前 FP_FRONT、左右各 FP_HALF_W）最近的距離（公尺），
+    回傳 (間隙, (x, y) 該點的車身座標)；沒有 /scan、或最新一筆超過 1 秒沒更新、或沒有有效點回傳 None。
+    點在輪廓內回傳 0。光達裝在輪軸後方 LASER_X。
+    """
+    with scan_lock:
+        msg = scan_msg
+    if msg is None:
+        return None
+    if abs(rospy.Time.now().to_sec() - msg.header.stamp.to_sec()) > 1.0:
+        return None
+    rng = np.asarray(msg.ranges, dtype=float)
+    ang = msg.angle_min + msg.angle_increment * np.arange(len(rng))
+    ok = np.isfinite(rng) & (rng > msg.range_min) & (rng < msg.range_max)
+    if not ok.any():
+        return None
+    x = LASER_X + rng[ok] * np.cos(ang[ok])
+    y = rng[ok] * np.sin(ang[ok])
+    dx = np.maximum(np.maximum(-FP_REAR - x, 0.0), x - FP_FRONT)
+    dy = np.maximum(np.abs(y) - FP_HALF_W, 0.0)
+    d = np.hypot(dx, dy)
+    i = int(np.argmin(d))
+    return float(d[i]), (float(x[i]), float(y[i]))
+
+
+def _guard_back_off(px, py, halted):
+    """近距停止後，最近的點在車頭前方就退、在車尾後方就進，退到間隙 ≥ GUARD_RELEASE；側面的不動（轉向會掃到）。"""
+    mid = (FP_FRONT - FP_REAR) / 2                      # 車身輪廓中心的 x
+    if px > mid + 0.03:
+        sign = -1
+    elif px < mid - 0.03:
+        sign = 1
+    else:
+        _ev('光達近距停止：最近的點在車身側面，不移動')
+        return
+    if not _scan_dir_clear(sign):
+        _ev(f'光達近距停止：{"後方" if sign < 0 else "前方"}的空間不夠，不移動')
+        return
+    heading = 0.0 if sign > 0 else math.pi
+    t0, rate = time.time(), rospy.Rate(20)
+    try:
+        while not rospy.is_shutdown() and not halted():
+            r = _body_clearance()
+            moved = ROT_SHIFT_V * (time.time() - t0)
+            near = _scan_min(heading)
+            if (r is not None and r[0] >= GUARD_RELEASE) or moved >= GUARD_BACK_MAX \
+                    or (near is not None and near < ESCAPE_CLEAR):
+                break
+            _drive(sign * ROT_SHIFT_V, 0.0)
+            rate.sleep()
+    finally:
+        _drive(0.0, 0.0)
+    r = _body_clearance()
+    _ev(f'光達近距停止：{"後退" if sign < 0 else "前進"}約 {min(ROT_SHIFT_V * (time.time() - t0), GUARD_BACK_MAX)*100:.0f} cm，'
+        f'間隙 {r[0]*100:.1f} cm' if r else '光達近距停止：已移開')
+
+
+def _explore_guard(rid, client, halted):
+    """建圖與開回起點期間每 0.1 秒檢查一次車身輪廓離光達點的距離：記錄最小值，太近就取消目標、停車並退開。"""
+    last_warn, last_stop = 0.0, 0.0
+    while not rospy.is_shutdown() and not halted():
+        time.sleep(0.1)
+        with exp_lock:
+            st = exp_status['state']
+        if st in ('done', 'error', 'idle'):
+            return
+        if st not in ('exploring', 'returning'):
+            continue
+        r = _body_clearance()
+        if r is None:
+            continue
+        c, (px, py) = r
+        now = time.time()
+        with exp_lock:
+            if exp_rec.get('guard_min') is None or c < exp_rec['guard_min']:
+                exp_rec['guard_min'] = c
+                exp_rec['guard_min_t'] = round(now - exp_rec['t_start'], 1)
+            n_stops = exp_rec.get('guard_stops', 0)
+        if c < GUARD_WARN_CLEAR and now - last_warn >= 2.0:
+            last_warn = now
+            with exp_lock:
+                exp_rec['guard_warn'] = exp_rec.get('guard_warn', 0) + 1
+            _ev(f'車身離光達點 {c*100:.1f} cm（點在車身座標 x {px*100:.0f}、y {py*100:.0f} cm）')
+        if EXPLORE_GUARD and c < GUARD_STOP_CLEAR and n_stops < GUARD_MAX_STOPS and now - last_stop >= GUARD_COOLDOWN:
+            last_stop = now
+            _guard['last_stop'] = now
+            with exp_lock:
+                exp_rec['guard_stops'] = n_stops + 1
+            client.cancel_all_goals()
+            for _ in range(3):
+                _drive(0.0, 0.0)
+                time.sleep(0.05)
+            _ev(f'光達近距停止（第 {n_stops + 1} 次）：車身離障礙 {c*100:.1f} cm（點 x {px*100:.0f}、y {py*100:.0f} cm），已取消目標')
+            _guard_back_off(px, py, halted)
+
+
 def _go_home(client, fid, home, halted):
     """開回探索起點（朝向也轉回去）。可被停止中斷，逾時就放棄、停在原地。"""
     qz, qw = _yaw_to_quat(home[2])
@@ -715,7 +829,14 @@ def _go_home(client, fid, home, halted):
             client.cancel_all_goals()
             return 'stopped'
         if client.wait_for_result(rospy.Duration(0.5)):
-            return 'reached' if client.get_state() == GoalStatus.SUCCEEDED else 'failed'
+            if client.get_state() == GoalStatus.SUCCEEDED:
+                return 'reached'
+            if time.time() - _guard['last_stop'] < 8.0:           # 被光達近距保護取消：等一下重送，不算失敗
+                time.sleep(GUARD_COOLDOWN)
+                goal.target_pose.header.stamp = rospy.Time.now()
+                client.send_goal(goal)
+                continue
+            return 'failed'
         if time.time() - last_tl >= 1.0:
             _timeline_tick('returning', fid)
             last_tl = time.time()
@@ -818,7 +939,10 @@ def _explore_write_log(rid):
         w.writerow(['t_s', 'x', 'y'])
         w.writerows(rec['path'])
     with open(base + '_events.txt', 'w', encoding='utf-8') as f:
-        f.write(json.dumps(summary, ensure_ascii=False, indent=2) + '\n\n')
+        extra = {'guard_min_clear_cm': round(rec['guard_min'] * 100, 1) if rec.get('guard_min') is not None else '',
+                 'guard_min_clear_at_s': rec.get('guard_min_t') if rec.get('guard_min_t') is not None else '',
+                 'guard_stops': rec.get('guard_stops', 0), 'guard_warn_lines': rec.get('guard_warn', 0)}
+        f.write(json.dumps({**summary, **extra}, ensure_ascii=False, indent=2) + '\n\n')
         f.writelines(f'{t:7.1f}s  {txt}\n' for t, txt in rec['events'])
 
     if png and meta:
