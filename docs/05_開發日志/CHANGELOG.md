@@ -4,6 +4,17 @@
 
 ---
 
+## 2026-12-01　feat(coverage)：光達即時轉向保護（A* 撞牆改善方案 2，未經實車驗證）
+
+- **類型**：feat
+- **做了什麼**（`map_server.py`）：新增 `_scan_body_points`／`_scan_near`（`/scan` 轉車身座標、排除車身矩形內的點）、常數 `LDS_X`／`ROT_SCAN_GUARD`／`ROT_STOP_R`／`ROT_GUARD_MAX`。
+  `_make_room_to_turn` 改為地圖或光達任一量到旋轉圓內有障礙就移開；`_follow_line`、`_rotate_to` 轉動中量到旋轉圓內有障礙就停下移開再轉（同一次最多 3 次）。
+- **測試**：新增 `test/test_scan_guard.py`（不需 ROS，13 項全過，含雷射盲區的限制）；假 ROS 模擬 2 張地圖結果與舊版相同；用假光達命中走過保護流程，無例外。
+- **限制**：真實 `/scan` 車尾方向是否量到車子自己的零件沒有驗證（模擬的 `/scan` 一律無障礙）；窄小物體正對車尾且離雷射 < 12 cm 偵測不到。上車後看 `events.txt`；若誤判，把 `ROT_SCAN_GUARD` 設 False。
+- **需重啟**：車上 ROS 系統停止再啟動才會用到。
+
+---
+
 ## 2026-12-01　feat(coverage)：轉向餘裕與起點檢查（A* 撞牆改善第一步，未經實車驗證）
 
 - **類型**：feat
