@@ -4,14 +4,15 @@
 
 ---
 
-## 2026-12-01　feat(coverage)：光達即時轉向保護（A* 撞牆改善方案 2，未經實車驗證）
+## 2026-12-01　feat(coverage)：原地轉向前同時看即時光達（A* 撞牆改善方案 2）
 
 - **類型**：feat
-- **做了什麼**（`map_server.py`）：新增 `_scan_body_points`／`_scan_near`（`/scan` 轉車身座標、排除車身矩形內的點）、常數 `LDS_X`／`ROT_SCAN_GUARD`／`ROT_STOP_R`／`ROT_GUARD_MAX`。
-  `_make_room_to_turn` 改為地圖或光達任一量到旋轉圓內有障礙就移開；`_follow_line`、`_rotate_to` 轉動中量到旋轉圓內有障礙就停下移開再轉（同一次最多 3 次）。
-- **測試**：新增 `test/test_scan_guard.py`（不需 ROS，13 項全過，含雷射盲區的限制）；假 ROS 模擬 2 張地圖結果與舊版相同；用假光達命中走過保護流程，無例外。
-- **限制**：真實 `/scan` 車尾方向是否量到車子自己的零件沒有驗證（模擬的 `/scan` 一律無障礙）；窄小物體正對車尾且離雷射 < 12 cm 偵測不到。上車後看 `events.txt`；若誤判，把 `ROT_SCAN_GUARD` 設 False。
-- **需重啟**：車上 ROS 系統停止再啟動才會用到。
+- **做了什麼**（`map_server.py`）：新增 `_scan_near_axle(radius)`（把 /scan 的點從光達座標平移到輪軸，光達在 base_footprint 的 x=-0.032 m，
+  實車 URDF 與一筆實測 scan 確認：360 點、1° 一點、range_min 0.12 m）與 `_rot_hazard(pose)`（SLAM 地圖與光達兩個來源取最近距離）。
+  `_make_room_to_turn` 與開始前的起點檢查改用 `_rot_hazard`：光達 ≥ 2 個點落在輪軸 16.3 cm（`ROT_SWEEP`＋1.5 cm）內也算轉向空間不足；
+  事件紀錄多一行「轉向前偵測到障礙：離輪軸 X cm（map／scan／map+scan）」。
+- **限制**：LDS-01 看不到離光達 < 12 cm 的點，但輪軸離牆 14.8～17 cm 的範圍看得到；原地轉向時輪軸到牆的距離不變，所以只在轉向前檢查，轉向中不另外監看。
+- **離線驗證**：假 ROS 模擬 2 張地圖，結果與修改前相同、無例外（模擬的 /scan 一律無障礙，光達分支未被觸發）。實車驗證見下一筆。
 
 ---
 

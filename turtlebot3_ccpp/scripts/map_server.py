@@ -95,12 +95,12 @@ ROT_MIN_ANGLE = math.radians(20) # 轉角小於此不檢查（掃過的弧很小
 # 轉彎路點多留一點餘裕（TURN_CLEAR）、可往空地多推一點（NUDGE_MAX）；見 docs/07_衝刺計畫/A星撞牆問題與改善方案.md
 TURN_CLEAR    = ROT_CLEAR + 0.03 # 規劃時轉彎路點要離障礙格這麼遠（公尺）；執行時的轉向前檢查仍用 ROT_CLEAR
 NUDGE_MAX     = 0.10             # 規劃後：轉彎路點離障礙不足 TURN_CLEAR 時，往遠離障礙的方向最多推這麼遠
-# 光達即時檢查（2026-12-01，方案 2）：地圖有數公分誤差，轉向前後都再看一次 /scan。
-# LDS-01 在雷射 0.12 m 內量不到東西，貼著車身的牆只能靠地圖；但車尾角落掃過的位置離雷射約 12～18 cm，剛好在可量範圍。
-LDS_X          = -0.032          # 雷射（base_scan）在車身座標的 x（公尺）：TB3 Burger 在輪軸後方 3.2 cm
-ROT_SCAN_GUARD = True            # 轉向前與轉向中用 /scan 檢查旋轉圓內有沒有障礙
-ROT_STOP_R     = ROT_SWEEP + 0.005  # 轉向中，旋轉圓（含 5 mm）內量到障礙就先停下移開
-ROT_GUARD_MAX  = 3               # 同一次轉向最多停下移開幾次，超過就照常轉（避免雜訊讓車子來回晃）
+# 方案 2（2026-12-01）：原地轉向前除了看 SLAM 地圖，也看即時 /scan（地圖有數公分誤差、光達是當下真實距離）。
+# 光達在 base_footprint 的 x=-0.032 m（turtlebot3_burger.urdf.xacro scan_joint）；LDS-01 只回報 ≥ 0.12 m 的點，
+# 所以離光達不到 12 cm 的牆看不到，但輪軸離牆 14.8～17 cm 的範圍是看得到的（實車讀過，360 點、1° 一點）。
+LASER_X         = -0.032
+ROT_CLEAR_SCAN  = ROT_SWEEP + 0.015   # 光達點落在輪軸這個半徑內，原地轉向車尾就會掃到（扣掉 2 cm 地圖誤差，只留 1.5 cm 量測誤差）
+SCAN_MIN_PTS    = 2                   # 至少這麼多個光達點才算障礙（濾掉單點離群值）
 START_CLEAR_SHIFT = True         # 任務開始前，起點輪軸離障礙不足 ROT_CLEAR 時，先沿車頭方向移開再開始（2 次碰觸發生在開始）
 
 # ── 直線循跡（掃描線、外圈由自己控制，不經 DWA） ──
@@ -910,6 +910,46 @@ def _go_to(client, fid, x, y, yaw, near=None):
     return 'stopped'
 
 
+def _scan_near_axle(radius):
+    """
+    最新 /scan 中離輪軸（base_footprint 原點）不到 radius 的有效點，車身座標 (x 往車頭, y 往左)，N×2 陣列；
+    還沒收到 /scan 回傳 None。光達裝在輪軸後方 LASER_X，所以要先把點平移到輪軸再量距離。
+    """
+    with scan_lock:
+        msg = scan_msg
+    if msg is None:
+        return None
+    rng = np.asarray(msg.ranges, dtype=float)
+    ang = msg.angle_min + msg.angle_increment * np.arange(len(rng))
+    ok = np.isfinite(rng) & (rng > msg.range_min) & (rng < msg.range_max)
+    x = LASER_X + rng[ok] * np.cos(ang[ok])
+    y = rng[ok] * np.sin(ang[ok])
+    near = np.hypot(x, y) < radius
+    return np.column_stack([x[near], y[near]])
+
+
+def _rot_hazard(pose):
+    """
+    原地轉向（車尾掃過半徑 ROT_SWEEP）會碰到的障礙：同時看 SLAM 地圖與即時光達。
+    回傳 (最近距離 m, 來源 'map'／'scan'／'map+scan', 障礙在車頭方向的平均位置 m)；沒有障礙回傳 (None, '', 0.0)。
+    """
+    dists, src, ahead = [], [], []
+    obs = _obstacles_near(pose, ROT_CLEAR)
+    if len(obs):
+        c, s_ = math.cos(pose[2]), math.sin(pose[2])
+        dists.append(float(np.min(np.hypot(obs[:, 0] - pose[0], obs[:, 1] - pose[1]))))
+        ahead.append(float(np.mean((obs[:, 0] - pose[0]) * c + (obs[:, 1] - pose[1]) * s_)))
+        src.append('map')
+    pts = _scan_near_axle(ROT_CLEAR_SCAN)
+    if pts is not None and len(pts) >= SCAN_MIN_PTS:
+        dists.append(float(np.min(np.hypot(pts[:, 0], pts[:, 1]))))
+        ahead.append(float(np.mean(pts[:, 0])))
+        src.append('scan')
+    if not dists:
+        return None, '', 0.0
+    return min(dists), '+'.join(src), float(np.mean(ahead))
+
+
 def _scan_min(heading, half_width=math.radians(35)):
     """
     最新 /scan 在 heading（車身座標，0＝車頭、π＝車尾）±half_width 扇形內的最近有效距離；
@@ -925,35 +965,6 @@ def _scan_min(heading, half_width=math.radians(35)):
     off = np.abs(np.arctan2(np.sin(ang - heading), np.cos(ang - heading)))
     ok  = (off < half_width) & np.isfinite(rng) & (rng > msg.range_min) & (rng < msg.range_max)
     return float(rng[ok].min()) if ok.any() else float('inf')
-
-
-def _scan_body_points(msg):
-    """/scan 的有效讀值轉成車身座標（輪軸為原點，x 向前）的 N×2 陣列；排除落在車身矩形內的點（車子自己的零件）。"""
-    rng = np.asarray(msg.ranges, dtype=float)
-    ang = msg.angle_min + msg.angle_increment * np.arange(len(rng))
-    ok = np.isfinite(rng) & (rng > msg.range_min) & (rng < msg.range_max)
-    x = rng[ok] * np.cos(ang[ok]) + LDS_X
-    y = rng[ok] * np.sin(ang[ok])
-    inside = (x > -FP_REAR) & (x < FP_FRONT) & (np.abs(y) < FP_HALF_W)
-    return np.column_stack([x[~inside], y[~inside]])
-
-
-def _scan_near(radius):
-    """
-    輪軸 radius 內（車身外）最近的雷射點：回傳 (距離, 該點車身座標 x, y)；沒有回傳 None；還沒收到 /scan 或功能關閉回傳 None。
-    """
-    if not ROT_SCAN_GUARD:
-        return None
-    with scan_lock:
-        msg = scan_msg
-    if msg is None:
-        return None
-    pts = _scan_body_points(msg)
-    if len(pts) == 0:
-        return None
-    d = np.hypot(pts[:, 0], pts[:, 1])
-    i = int(np.argmin(d))
-    return (float(d[i]), float(pts[i, 0]), float(pts[i, 1])) if d[i] < radius else None
 
 
 def _map_clear(pose, sign, dist):
@@ -1143,17 +1154,11 @@ def _make_room_to_turn(fid, alive, angle):
     pose = _robot_pose(fid)
     if pose is None:
         return 'ok'
-    obs = _obstacles_near(pose, ROT_CLEAR)
-    sc = _scan_near(ROT_CLEAR)
-    if len(obs) == 0 and sc is None:
+    d_h, src_h, ahead = _rot_hazard(pose)
+    if d_h is None:
         return 'ok'
-    # 障礙在車頭前方（相對方向的 x 分量 > 0）就往後退，否則往前；地圖沒有障礙、只有光達量到時用光達點的位置
-    if len(obs):
-        c, s_ = math.cos(pose[2]), math.sin(pose[2])
-        ahead = float(np.mean((obs[:, 0] - pose[0]) * c + (obs[:, 1] - pose[1]) * s_))
-    else:
-        ahead = sc[1]
-        _cov_ev(f'光達量到 {sc[0]*100:.0f} cm 內有障礙（地圖上沒有），轉向前先移開')
+    _cov_ev(f'轉向前偵測到障礙：離輪軸 {d_h*100:.0f} cm（{src_h}），需要 ≥ {ROT_SWEEP*100:.0f} cm')
+    # 障礙在車頭前方（x 分量 > 0）就往後退，否則往前
     sign = -1 if ahead > 0 else 1
     if not _map_clear(pose, sign, ROT_SHIFT_MAX):
         sign = -sign
@@ -1170,7 +1175,7 @@ def _make_room_to_turn(fid, alive, angle):
             if p is None:
                 break
             moved = math.hypot(p[0] - pose[0], p[1] - pose[1])
-            if len(_obstacles_near(p, ROT_CLEAR)) == 0 and _scan_near(ROT_CLEAR) is None:
+            if _rot_hazard(p)[0] is None:
                 _cov_ev(f'轉向前移開 {moved*100:.0f} cm（{"後退" if sign < 0 else "前進"}）')
                 return 'ok'
             near = _scan_min(heading)
@@ -1207,7 +1212,6 @@ def _follow_line(fid, p0, p1, stop_at_end=True, alive=None):
     rate = rospy.Rate(20)
     anchor, anchor_t = None, rospy.get_time()
     rotating = None
-    guard_hits = 0                                   # 本段轉向中，光達保護已停下移開的次數
     t_limit = rospy.get_time() + L / LINE_V_MIN + 15.0
 
     def running():
@@ -1255,16 +1259,7 @@ def _follow_line(fid, p0, p1, stop_at_end=True, alive=None):
             if rotating:
                 if abs(eh) < ROT_TOL:
                     rotating = False
-                    guard_hits = 0
                 else:
-                    gs = _scan_near(ROT_STOP_R)           # 轉動中旋轉圓內出現障礙：先停下、移開再轉
-                    if gs is not None and guard_hits < ROT_GUARD_MAX:
-                        guard_hits += 1
-                        _drive(0.0, 0.0)
-                        _cov_ev(f'轉動中光達量到 {gs[0]*100:.0f} cm 處有障礙（旋轉圓 {ROT_SWEEP*100:.0f} cm），停下移開（第 {guard_hits} 次）')
-                        if _make_room_to_turn(fid, running, eh) == 'stopped':
-                            return 'stopped'
-                        continue
                     w = max(ROT_W_MIN, min(ROT_W_MAX, 1.5 * abs(eh)))
                     _drive(0.0, math.copysign(w, eh))
                     _track('rot', pose, cte, eh, 0.0, 0.0, math.copysign(w, eh), seg)
@@ -1403,10 +1398,9 @@ def _run_coverage(start_idx=0):
     if START_CLEAR_SHIFT and mode != 'movebase' and cmd_pub is not None:
         p0 = _robot_pose(fid)
         if p0 is not None:
-            near0 = _obstacles_near(p0, ROT_CLEAR)
-            if len(near0):
-                d0 = float(np.min(np.hypot(near0[:, 0] - p0[0], near0[:, 1] - p0[1])))
-                _cov_ev(f'起點離障礙 {d0*100:.0f} cm（轉向需要 ≥ {ROT_CLEAR*100:.0f} cm），先移開再開始')
+            d0, src0, _ = _rot_hazard(p0)
+            if d0 is not None:
+                _cov_ev(f'起點離障礙 {d0*100:.0f} cm（{src0}；轉向需要 ≥ {ROT_SWEEP*100:.0f} cm），先移開再開始')
                 rr0 = _make_room_to_turn(fid, lambda: cov_status['state'] == 'running', math.pi)
                 if rr0 == 'stopped':
                     return
@@ -1845,7 +1839,6 @@ def _rotate_to(fid, yaw, alive):
     """原地轉到 yaw（rad，地圖座標），回傳 'ok' / 'stalled' / 'stopped'。轉動中不前進，只用車身中心原地旋轉。"""
     rate = rospy.Rate(20)
     t_end = rospy.get_time() + 20.0
-    guard_hits = 0
     pose = _robot_pose(fid)
     if pose is not None and _make_room_to_turn(fid, alive, _wrap(yaw - pose[2])) == 'stopped':
         return 'stopped'
@@ -1863,14 +1856,6 @@ def _rotate_to(fid, yaw, alive):
                 return 'ok'
             if rospy.get_time() > t_end:
                 return 'stalled'
-            gs = _scan_near(ROT_STOP_R)
-            if gs is not None and guard_hits < ROT_GUARD_MAX:
-                guard_hits += 1
-                _drive(0.0, 0.0)
-                _cov_ev(f'轉動中光達量到 {gs[0]*100:.0f} cm 處有障礙，停下移開（第 {guard_hits} 次）')
-                if _make_room_to_turn(fid, alive, e) == 'stopped':
-                    return 'stopped'
-                continue
             _drive(0.0, math.copysign(max(ROT_W_MIN, min(ROT_W_MAX, 1.5 * abs(e))), e))
             rate.sleep()
         return 'stopped'
